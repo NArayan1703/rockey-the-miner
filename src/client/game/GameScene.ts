@@ -13,6 +13,15 @@ const TILE_GOLDEN_RUBY_ORE = 4;
 const TILE_RUBY = 5;
 const TILE_GOLDEN_RUBY = 6;
 
+interface RubyEntity {
+  sprite: Phaser.GameObjects.Sprite;
+  gridX: number;
+  gridY: number;
+  type: number;
+  isAttracted: boolean;
+  isCollected: boolean;
+}
+
 export default class GameScene extends Phaser.Scene {
   mapMatrix: number[][] = [];
   tileSprites: (Phaser.GameObjects.Sprite | null)[][] = [];
@@ -22,6 +31,7 @@ export default class GameScene extends Phaser.Scene {
   pickaxe!: Phaser.GameObjects.Sprite;
   dustEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   idleTween!: Phaser.Tweens.Tween;
+  rubies: RubyEntity[] = [];
   
   playerGridX = 25;
   playerGridY = 2;
@@ -98,6 +108,7 @@ export default class GameScene extends Phaser.Scene {
     this.lives = 3;
     this.startTime = this.time.now;
     this.timeLeft = 60;
+    this.rubies = [];
 
     this.timerEvent = this.time.addEvent({
       delay: 1000,
@@ -218,6 +229,114 @@ export default class GameScene extends Phaser.Scene {
     });
   }
 
+  spawnRuby(x: number, y: number, gemType: number, playPop = true) {
+    const px = x * TILE_SIZE + TILE_SIZE / 2;
+    const py = y * TILE_SIZE + TILE_SIZE / 2;
+    const sprite = this.add.sprite(px, py, gemType === TILE_RUBY ? 'ruby' : 'golden_ruby');
+    
+    const ruby: RubyEntity = {
+      sprite,
+      gridX: x,
+      gridY: y,
+      type: gemType,
+      isAttracted: false,
+      isCollected: false
+    };
+    this.rubies.push(ruby);
+
+    if (playPop) {
+      // Little pop animation for the drop, followed by bobbing idle
+      this.tweens.add({
+        targets: sprite,
+        y: py - 4,
+        yoyo: true,
+        duration: 150,
+        onComplete: () => {
+          this.addBobbingAnimation(sprite);
+        }
+      });
+    } else {
+      this.addBobbingAnimation(sprite);
+    }
+  }
+
+  updateRubies(delta: number) {
+    const attractionRadius = 2.5 * TILE_SIZE; // 20 pixels
+    const collectionRadius = 3; // 3 pixels
+
+    for (let i = this.rubies.length - 1; i >= 0; i--) {
+      const ruby = this.rubies[i];
+      if (ruby.isCollected) continue;
+
+      const px = this.player.x;
+      const py = this.player.y;
+      const rx = ruby.sprite.x;
+      const ry = ruby.sprite.y;
+
+      const dist = Phaser.Math.Distance.Between(rx, ry, px, py);
+
+      if (dist <= attractionRadius) {
+        ruby.isAttracted = true;
+      }
+
+      if (ruby.isAttracted) {
+        // Stop any bobbing tween on the ruby sprite so it doesn't fight the movement
+        this.tweens.killTweensOf(ruby.sprite);
+
+        // Move towards player
+        const angle = Phaser.Math.Angle.Between(rx, ry, px, py);
+        const speed = 0.05 * delta;
+        const moveDist = Math.max(speed, dist * 0.15);
+
+        ruby.sprite.x += Math.cos(angle) * moveDist;
+        ruby.sprite.y += Math.sin(angle) * moveDist;
+
+        // Update grid position of the ruby based on its new coordinates
+        ruby.gridX = Math.floor(ruby.sprite.x / TILE_SIZE);
+        ruby.gridY = Math.floor(ruby.sprite.y / TILE_SIZE);
+
+        // Check if close enough to collect
+        const newDist = Phaser.Math.Distance.Between(ruby.sprite.x, ruby.sprite.y, px, py);
+        if (newDist <= collectionRadius) {
+          this.collectRubyEntity(ruby, i);
+        } else {
+          // Rotate the ruby and scale it down slightly as it comes closer
+          ruby.sprite.angle += 0.5 * delta;
+          const scaleVal = Math.max(0.4, Math.min(1.0, newDist / attractionRadius));
+          ruby.sprite.setScale(scaleVal);
+        }
+      }
+    }
+  }
+
+  collectRubyEntity(ruby: RubyEntity, index: number) {
+    ruby.isCollected = true;
+    
+    if (ruby.type === TILE_RUBY) {
+      this.addScore(10);
+      this.addTime(1);
+    } else if (ruby.type === TILE_GOLDEN_RUBY) {
+      this.addScore(50);
+      this.addTime(3);
+    }
+    sfx.playCollect();
+
+    // Play a neat collection burst animation!
+    this.tweens.killTweensOf(ruby.sprite);
+    this.tweens.add({
+      targets: ruby.sprite,
+      scale: 1.5,
+      alpha: 0,
+      duration: 150,
+      onComplete: () => {
+        ruby.sprite.destroy();
+      }
+    });
+
+    // Remove from the rubies array
+    this.rubies.splice(index, 1);
+  }
+
   renderMap() {
     this.tileSprites = [];
     this.crackSprites = [];
@@ -231,16 +350,16 @@ export default class GameScene extends Phaser.Scene {
         
         let sprite: Phaser.GameObjects.Sprite | null = null;
         if (tile !== TILE_AIR) {
-          let texture = 'dirt';
-          if (tile === TILE_STONE) texture = 'stone';
-          else if (tile === TILE_RUBY_ORE) texture = 'ruby_ore';
-          else if (tile === TILE_GOLDEN_RUBY_ORE) texture = 'golden_ruby_ore';
-          else if (tile === TILE_RUBY) texture = 'ruby';
-          else if (tile === TILE_GOLDEN_RUBY) texture = 'golden_ruby';
-          
-          sprite = this.add.sprite(px, py, texture);
           if (tile === TILE_RUBY || tile === TILE_GOLDEN_RUBY) {
-            this.addBobbingAnimation(sprite);
+            this.mapMatrix[y][x] = TILE_AIR;
+            this.spawnRuby(x, y, tile, false);
+          } else {
+            let texture = 'dirt';
+            if (tile === TILE_STONE) texture = 'stone';
+            else if (tile === TILE_RUBY_ORE) texture = 'ruby_ore';
+            else if (tile === TILE_GOLDEN_RUBY_ORE) texture = 'golden_ruby_ore';
+            
+            sprite = this.add.sprite(px, py, texture);
           }
         }
         spriteRow.push(sprite);
@@ -261,6 +380,7 @@ export default class GameScene extends Phaser.Scene {
     }
     this.handleMovement(delta);
     this.handleGravity(delta);
+    this.updateRubies(delta);
   }
 
   addTime(seconds: number) {
@@ -411,9 +531,7 @@ export default class GameScene extends Phaser.Scene {
     // Jump
     if (SPACE && this.jumpCooldown <= 0) {
       const onGround = this.playerGridY === MAP_SIZE - 1 || 
-                       (this.mapMatrix[this.playerGridY + 1][this.playerGridX] !== TILE_AIR &&
-                        this.mapMatrix[this.playerGridY + 1][this.playerGridX] !== TILE_RUBY &&
-                        this.mapMatrix[this.playerGridY + 1][this.playerGridX] !== TILE_GOLDEN_RUBY);
+                       this.mapMatrix[this.playerGridY + 1][this.playerGridX] !== TILE_AIR;
       if (onGround && this.canMove(this.playerGridX, this.playerGridY - 1)) {
         this.playerGridY--;
         this.jumpCooldown = 300; // Suspend gravity for 300ms to allow arc
@@ -488,6 +606,16 @@ export default class GameScene extends Phaser.Scene {
   breakBlock(x: number, y: number) {
     const tile = this.mapMatrix[y][x];
     
+    // Check if mining a dropped gem directly
+    const targetRuby = this.rubies.find(r => r.gridX === x && r.gridY === y && !r.isCollected);
+    if (targetRuby) {
+      this.collectRubyEntity(targetRuby, this.rubies.indexOf(targetRuby));
+      return;
+    }
+    
+    // Set 0.3 second movement cooldown after mining a block
+    this.moveCooldown = 300;
+    
     let isOre = false;
     let gemType = TILE_AIR;
     
@@ -497,10 +625,6 @@ export default class GameScene extends Phaser.Scene {
     } else if (tile === TILE_GOLDEN_RUBY_ORE) {
       isOre = true;
       gemType = TILE_GOLDEN_RUBY;
-    } else if (tile === TILE_RUBY || tile === TILE_GOLDEN_RUBY) {
-      // Mining a dropped gem directly
-      this.collectGem(x, y);
-      return;
     }
 
     sfx.playMine();
@@ -548,22 +672,8 @@ export default class GameScene extends Phaser.Scene {
     }
 
     if (isOre) {
-      this.mapMatrix[y][x] = gemType;
-      const px = x * TILE_SIZE + TILE_SIZE / 2;
-      const py = y * TILE_SIZE + TILE_SIZE / 2;
-      const sprite = this.add.sprite(px, py, gemType === TILE_RUBY ? 'ruby' : 'golden_ruby');
-      this.tileSprites[y][x] = sprite;
-      
-      // Little pop animation for the drop, followed by bobbing idle
-      this.tweens.add({
-        targets: sprite,
-        y: py - 4,
-        yoyo: true,
-        duration: 150,
-        onComplete: () => {
-          this.addBobbingAnimation(sprite);
-        }
-      });
+      this.mapMatrix[y][x] = TILE_AIR;
+      this.spawnRuby(x, y, gemType);
     } else {
       this.mapMatrix[y][x] = TILE_AIR;
     }
@@ -610,7 +720,7 @@ export default class GameScene extends Phaser.Scene {
       // Stone Gravity Engine (Bottom-to-Top)
       for (let y = MAP_SIZE - 2; y >= 0; y--) {
         for (let x = 0; x < MAP_SIZE; x++) {
-          if (this.mapMatrix[y][x] === TILE_STONE || this.mapMatrix[y][x] === TILE_RUBY || this.mapMatrix[y][x] === TILE_GOLDEN_RUBY) {
+          if (this.mapMatrix[y][x] === TILE_STONE) {
             if (this.mapMatrix[y + 1][x] === TILE_AIR) {
               // Move item down
               const fallingTile = this.mapMatrix[y][x];
@@ -630,13 +740,49 @@ export default class GameScene extends Phaser.Scene {
                 });
               }
 
+              // Displace any ruby at y+1 up to y
+              const targetRubies = this.rubies.filter(
+                r => r.gridX === x && r.gridY === y + 1 && !r.isCollected && !r.isAttracted
+              );
+              targetRubies.forEach(targetRuby => {
+                targetRuby.gridY = y;
+                this.tweens.killTweensOf(targetRuby.sprite);
+                this.tweens.add({
+                  targets: targetRuby.sprite,
+                  y: y * TILE_SIZE + TILE_SIZE / 2,
+                  duration: 80,
+                  ease: 'Linear'
+                });
+              });
+
               // Crush check only applies to stone! We don't get crushed by dropping rubies
               if (fallingTile === TILE_STONE && this.playerGridX === x && this.playerGridY === y + 1) {
                 this.triggerDeath('crush');
-              } else if ((fallingTile === TILE_RUBY || fallingTile === TILE_GOLDEN_RUBY) && this.playerGridX === x && this.playerGridY === y + 1) {
-                // Auto-collect gem if it falls on player
-                this.collectGem(x, y + 1);
               }
+            }
+          }
+        }
+      }
+
+      // Ruby Gravity (Bottom-to-Top)
+      const sortedRubies = [...this.rubies].sort((a, b) => b.gridY - a.gridY);
+      for (const ruby of sortedRubies) {
+        if (ruby.isCollected || ruby.isAttracted) continue;
+        const rx = ruby.gridX;
+        const ry = ruby.gridY;
+        if (ry < MAP_SIZE - 1) {
+          if (this.mapMatrix[ry + 1][rx] === TILE_AIR) {
+            const rubyBelow = this.rubies.some(
+              r => r.gridX === rx && r.gridY === ry + 1 && !r.isCollected && !r.isAttracted
+            );
+            if (!rubyBelow) {
+              ruby.gridY++;
+              this.tweens.add({
+                targets: ruby.sprite,
+                y: ruby.gridY * TILE_SIZE + TILE_SIZE / 2,
+                duration: 80,
+                ease: 'Linear'
+              });
             }
           }
         }
@@ -650,14 +796,9 @@ export default class GameScene extends Phaser.Scene {
       
       if (this.playerGridY < MAP_SIZE - 1) {
         const tileBelow = this.mapMatrix[this.playerGridY + 1][this.playerGridX];
-        const isAirBelow = tileBelow === TILE_AIR || tileBelow === TILE_RUBY || tileBelow === TILE_GOLDEN_RUBY;
+        const isAirBelow = tileBelow === TILE_AIR;
 
         if (this.jumpCooldown <= 0 && isAirBelow) {
-          // Auto-collect gem if falling through it
-          if (tileBelow === TILE_RUBY || tileBelow === TILE_GOLDEN_RUBY) {
-            this.collectGem(this.playerGridX, this.playerGridY + 1);
-          }
-          
           if (!this.isAirborne) {
             this.isAirborne = true;
             this.fallStartY = this.playerGridY;
@@ -713,6 +854,21 @@ export default class GameScene extends Phaser.Scene {
         // Respawn logic (find valid air near top)
         this.playerGridX = 25;
         this.playerGridY = 2;
+
+        // Check if there is ground under the respawn position
+        const targetX = this.playerGridX;
+        const targetY = this.playerGridY + 1;
+        if (targetY < MAP_SIZE) {
+          const tileBelow = this.mapMatrix[targetY][targetX];
+          const isGround = tileBelow === TILE_DIRT || tileBelow === TILE_STONE || 
+                           tileBelow === TILE_RUBY_ORE || tileBelow === TILE_GOLDEN_RUBY_ORE;
+          if (!isGround) {
+            // Player is in the air. Find nearby ground like dirt, stone, or ores and change the tile into it.
+            const newTile = this.findNearbyGround(targetX, targetY);
+            this.changeTile(targetX, targetY, newTile);
+          }
+        }
+
         this.updatePlayerSprite(false, true);
         this.isDying = false;
       }
@@ -726,13 +882,13 @@ export default class GameScene extends Phaser.Scene {
     const FLASH_INTERVAL = 120;
 
     let red = true;
-    this.playerSprite.setTintFill(0xff0000);
+    (this.playerSprite as unknown as { setTintFill: (color: number) => void }).setTintFill(0xff0000);
     const flashEvent = this.time.addEvent({
       delay: FLASH_INTERVAL,
       loop: true,
       callback: () => {
         red = !red;
-        this.playerSprite.setTintFill(red ? 0xff0000 : 0xffffff);
+        (this.playerSprite as unknown as { setTintFill: (color: number) => void }).setTintFill(red ? 0xff0000 : 0xffffff);
       }
     });
 
@@ -775,6 +931,68 @@ export default class GameScene extends Phaser.Scene {
     this.scene.pause();
   }
   
+  findNearbyGround(startX: number, startY: number): number {
+    // Search in expanding rings of Manhattan/Chebyshev distance
+    for (let r = 1; r < MAP_SIZE; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          // Check only the boundary of the square ring of radius r
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) {
+            continue;
+          }
+          const tx = startX + dx;
+          const ty = startY + dy;
+          if (tx >= 0 && tx < MAP_SIZE && ty >= 0 && ty < MAP_SIZE) {
+            const tile = this.mapMatrix[ty][tx];
+            if (
+              tile === TILE_DIRT ||
+              tile === TILE_STONE ||
+              tile === TILE_RUBY_ORE ||
+              tile === TILE_GOLDEN_RUBY_ORE
+            ) {
+              return tile;
+            }
+          }
+        }
+      }
+    }
+    // Fallback if absolutely no ground is found in the entire map
+    return TILE_DIRT;
+  }
+
+  changeTile(x: number, y: number, tileType: number) {
+    if (x < 0 || x >= MAP_SIZE || y < 0 || y >= MAP_SIZE) return;
+
+    if (this.tileSprites[y][x]) {
+      this.tileSprites[y][x]!.destroy();
+      this.tileSprites[y][x] = null;
+    }
+    if (this.crackSprites[y][x]) {
+      this.crackSprites[y][x]!.destroy();
+      this.crackSprites[y][x] = null;
+    }
+
+    if (tileType === TILE_RUBY || tileType === TILE_GOLDEN_RUBY) {
+      this.mapMatrix[y][x] = TILE_AIR;
+      this.spawnRuby(x, y, tileType);
+      return;
+    }
+
+    this.mapMatrix[y][x] = tileType;
+
+    if (tileType !== TILE_AIR) {
+      let texture = 'dirt';
+      if (tileType === TILE_STONE) texture = 'stone';
+      else if (tileType === TILE_RUBY_ORE) texture = 'ruby_ore';
+      else if (tileType === TILE_GOLDEN_RUBY_ORE) texture = 'golden_ruby_ore';
+
+      const px = x * TILE_SIZE + TILE_SIZE / 2;
+      const py = y * TILE_SIZE + TILE_SIZE / 2;
+      const sprite = this.add.sprite(px, py, texture);
+      this.tileSprites[y][x] = sprite;
+    }
+  }
+
   checkDomKey(key: string) {
     return !!this.domKeys[key] || !!this.domKeys[key.toLowerCase()];
   }
