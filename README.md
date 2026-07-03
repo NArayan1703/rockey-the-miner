@@ -99,7 +99,10 @@ npm run dev
 
 ## Demo
 
+<img width="695" height="522" alt="Screenshot from 2026-06-28 15-20-05" src="https://github.com/user-attachments/assets/bdc893aa-ba7c-4aca-8671-1ace3571ee5f" />
 
+
+<img width="701" height="521" alt="Screenshot from 2026-06-28 15-21-20" src="https://github.com/user-attachments/assets/1ca3b0a0-5080-4486-aa73-076419eee96e" />
 
 
 
